@@ -1,0 +1,68 @@
+# Builds the release tarball on a GitHub runner and attaches it to the tag's release, so no developer machine's
+# paths or user names end up in a published binary. Runs on a pushed v* tag, or by hand for an existing tag.
+# Uses no third-party actions: git, cargo, tar and gh are on the runner.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and (re)attach, e.g. v0.1.0"
+        required: true
+      test:
+        description: "Run the tests too"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15 # Apple silicon
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      ASSET: se-agent-${{ github.event.inputs.tag || github.ref_name }}-aarch64-apple-darwin.tar.gz
+    steps:
+      - name: Check out the tag
+        run: |
+          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "bad tag: $TAG"; exit 1 ;; esac
+          git clone --quiet --depth 1 --branch "$TAG" "https://github.com/${GITHUB_REPOSITORY}.git" src
+          test "$(uname -m)" = arm64
+          grep -qx "version = \"${TAG#v}\"" src/Cargo.toml
+
+      - name: Tools for the tests
+        if: github.event_name == 'push' || github.event.inputs.test == 'true'
+        run: brew install age
+
+      - name: Test
+        if: github.event_name == 'push' || github.event.inputs.test == 'true'
+        working-directory: src
+        run: cargo test --locked
+
+      - name: Build
+        working-directory: src
+        run: RUSTFLAGS="--remap-path-prefix=$HOME=/home --remap-path-prefix=$PWD=/src" cargo build --release --locked
+
+      - name: Pack
+        working-directory: src
+        run: |
+          COPYFILE_DISABLE=1 tar -C target/release --uid 0 --gid 0 --uname root --gname wheel --no-xattrs \
+            -czf "../$ASSET" se-agent
+
+      - name: No build-machine paths or names in the tarball
+        run: |
+          tar -tvzf "$ASSET"
+          if gzip -dc "$ASSET" | strings -a | grep -E "/Users/|$USER/"; then
+            echo "the tarball holds a build path"; exit 1
+          fi
+
+      - name: Attach to the release
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "" --draft
+          gh release upload "$TAG" "$ASSET" --repo "$GITHUB_REPOSITORY" --clobber
+          shasum -a 256 "$ASSET" | tee -a "$GITHUB_STEP_SUMMARY"
