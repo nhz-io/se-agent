@@ -188,6 +188,8 @@ pub enum AgeKind {
     Piv = 0,
     /// `p256tag` (age1tag1 recipients): share is a 65-byte uncompressed point (HPKE enc).
     Tag = 1,
+    /// `p256tagv2` (age1tag1 recipients, age 1.4.0+): as `Tag`, with its own tag and HPKE info.
+    TagV2 = 2,
 }
 
 /// Compressed public key of an age-plugin-se identity blob. No prompt.

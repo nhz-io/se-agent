@@ -274,7 +274,8 @@ pub fn plan(
         let kind = match s.args[1].as_str() {
             "piv-p256" => Some(se::AgeKind::Piv),
             "p256tag" => Some(se::AgeKind::Tag),
-            "mlkem768p256tag" => None,
+            "p256tagv2" => Some(se::AgeKind::TagV2),
+            "mlkem768p256tag" | "mlkem768p256tagv2" => None,
             _ => continue,
         };
         let error = |m: &str| Stanza::new("error", &["stanza", &file], m.as_bytes());
@@ -289,7 +290,7 @@ pub fn plan(
         };
         let want = match s.args[1].as_str() {
             "piv-p256" => 33,
-            "p256tag" => 65,
+            "p256tag" | "p256tagv2" => 65,
             _ => 1153,
         };
         let share = B64.decode(&s.args[3]).ok().filter(|v| v.len() == want);
@@ -772,6 +773,9 @@ mod tests {
             st("5", "piv-p256", &ours, &b(33), 31),
             Stanza::new("recipient-stanza", &["6", "piv-p256", &ours], &[0; 32]),
             st("7", "mlkem768p256tag", &ours, &b(1153), 32),
+            st("8", "p256tagv2", &ours, &b(65), 32),
+            st("9", "p256tagv2", &ours, &b(33), 32),
+            st("a", "mlkem768p256tagv2", &ours, &b(1153), 32),
         ];
         // Identity 0 answers to tag 01020304, identity 1 to nothing.
         let (errors, jobs) = plan(
@@ -790,6 +794,7 @@ mod tests {
                 ("4", "invalid tag".into()),
                 ("5", "invalid body".into()),
                 ("6", "incorrect argument count".into()),
+                ("9", "invalid share".into()),
             ]
         );
         assert_eq!(errors["3"].args, vec!["stanza", "3"]);
@@ -799,8 +804,27 @@ mod tests {
             .collect();
         assert_eq!(
             got,
-            vec![("0", 0, se::AgeKind::Piv), ("1", 0, se::AgeKind::Tag)]
+            vec![
+                ("0", 0, se::AgeKind::Piv),
+                ("1", 0, se::AgeKind::Tag),
+                ("8", 0, se::AgeKind::TagV2)
+            ]
         );
+    }
+
+    /// The p256tagv2 example stanza from c2sp.org/age.
+    #[test]
+    fn tag_v2_vector() {
+        let (hrp, public) =
+            bech32_decode("age1tag1qt8lw0ual6avlwmwatk888yqnmdamm7xfd0wak53ut6elz5c4swx2yqdj4e")
+                .unwrap();
+        assert_eq!(hrp, "age1tag");
+        let enc = B64
+            .decode("BAoYvFAw3baxRfVmEsGXFQQDTWXQm+AoP36r8PPxWojy6MfRmVhDt8bnCCD7sq28S8RPaMzeILpNFwUHtjFygSo")
+            .unwrap();
+        let tag = |k| B64.encode(se::age_tag(&public, k, &enc).unwrap());
+        assert_eq!(tag(se::AgeKind::TagV2), "idJmVA");
+        assert_ne!(tag(se::AgeKind::Tag), "idJmVA");
     }
 
     #[test]

@@ -154,9 +154,9 @@ links `~/.local/bin/age-plugin-se` → se-agent (`--dir` for another directory; 
 se-agent speaks the age plugin protocol: for decryption (identity-v1) it sends the identities and
 recipient stanzas to the agent, which loads the same Secure Enclave key from the identity
 (`AGE-PLUGIN-SE-1…`, i.e. `~/.config/age/se-identity.txt`) and does the ECDH in the Secure Enclave
-with an `LAContext` it keeps. Both stanza types are handled (`piv-p256` for `age1se1…` recipients,
-`p256tag` for `age1tag1…`), with the same HKDF / HPKE / ChaCha20-Poly1305 steps as age-plugin-se
-v0.2.1. Same key, same identity file, same recipients: nothing is re-encrypted, and recovery never
+with an `LAContext` it keeps. These stanza types are handled: `piv-p256` for `age1se1…` recipients,
+`p256tagv2` (age 1.4.0+) and the older `p256tag` for `age1tag1…`, with the same HKDF / HPKE / ChaCha20-Poly1305 steps as age-plugin-se
+(v0.2.1; v0.3.0 for `p256tagv2`). Same key, same identity file, same recipients: nothing is re-encrypted, and recovery never
 needs se-agent.
 
 Reuse is set under `[age]` in config.toml, per program, and applies per age key:

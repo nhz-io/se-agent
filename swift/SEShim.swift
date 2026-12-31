@@ -175,11 +175,15 @@ public func se_peer_identity(
 //
 // Mirrors age-plugin-se v0.2.1 (github.com/remko/age-plugin-se, Sources/Plugin.swift, HPKE.swift)
 // byte for byte, with the same CryptoKit calls: stanza types `piv-p256` (age1se1 recipients) and
-// `p256tag` (age1tag1). The identity's key blob is a SecureEnclave.P256.KeyAgreement key
-// `dataRepresentation`; the ECDH runs in the Secure Enclave with the caller's LAContext.
+// `p256tag` (age1tag1), plus `p256tagv2`, which age 1.4.0+ writes for age1tag1 (c2sp.org/age).
+// The identity's key blob is a SecureEnclave.P256.KeyAgreement key `dataRepresentation`; the ECDH runs in the Secure Enclave with the caller's LAContext.
 
 private let ageKindPIV: Int32 = 0
 private let ageKindTag: Int32 = 1
+private let ageKindTagV2: Int32 = 2
+
+private let ageTagInfo = Data("age-encryption.org/p256tag".utf8)
+private let ageTagV2Info = Data("age-encryption.org/p256tagv2".utf8)
 
 /// Compressed (33-byte) public key of an age-plugin-se identity key blob. No prompt.
 @_cdecl("se_age_public")
@@ -207,7 +211,16 @@ private func ageP256Tag(_ pub: Data, _ enc: Data) -> Data {
     Data(
         HKDF<SHA256>.extract(
             inputKeyMaterial: SymmetricKey(data: enc + ageSHA256Tag(pub)),
-            salt: Data("age-encryption.org/p256tag".utf8))
+            salt: ageTagInfo)
+    ).prefix(4)
+}
+
+/// p256tagv2: HKDF-Extract(salt "age-encryption.org/p256tagv2", enc || SHA-256(compressed public key))[0..4].
+private func ageP256TagV2(_ pub: Data, _ enc: Data) -> Data {
+    Data(
+        HKDF<SHA256>.extract(
+            inputKeyMaterial: SymmetricKey(data: enc + Data(SHA256.hash(data: pub))),
+            salt: ageTagV2Info)
     ).prefix(4)
 }
 
@@ -223,6 +236,7 @@ public func se_age_tag(
     switch kind {
     case ageKindPIV: out(ageSHA256Tag(pub), tag_out, tag_len)
     case ageKindTag: out(ageP256Tag(pub, Data(bytes: share, count: share_len)), tag_out, tag_len)
+    case ageKindTagV2: out(ageP256TagV2(pub, Data(bytes: share, count: share_len)), tag_out, tag_len)
     default: return fail("unknown stanza kind \(kind)", err_out)
     }
     return 0
@@ -247,7 +261,7 @@ private func hpkeLabeledExpand(_ suiteID: Data, prk: Data, label: String, info: 
 private func symmetricData(_ k: SymmetricKey) -> Data { k.withUnsafeBytes { Data($0) } }
 
 /// Unwraps one recipient stanza: `share` is the ephemeral public key (33 bytes compressed for
-/// piv-p256, 65 bytes uncompressed for p256tag), `body` the 32-byte sealed file key. Prompts
+/// piv-p256, 65 bytes uncompressed for p256tag and p256tagv2), `body` the 32-byte sealed file key. Prompts
 /// unless `ctx` (from se_context_new) was already approved. Returns the 16-byte file key.
 @_cdecl("se_age_unwrap")
 public func se_age_unwrap(
@@ -278,7 +292,7 @@ public func se_age_unwrap(
                 outputByteCount: 32
             )
             nonce = try ChaChaPoly.Nonce(data: Data(count: 12))
-        case ageKindTag:
+        case ageKindTag, ageKindTagV2:
             // HPKE.dhkemDecap
             let shareKey = try P256.KeyAgreement.PublicKey(x963Representation: shareData)
             let dh = try key.sharedSecretFromKeyAgreement(with: shareKey).withUnsafeBytes { Data($0) }
@@ -287,11 +301,11 @@ public func se_age_unwrap(
             let sharedSecret = hpkeLabeledExpand(
                 kemSuite, prk: eaePRK, label: "shared_secret",
                 info: shareData + key.publicKey.x963Representation, length: 32)
-            // HPKE.context(kem: .dhkemP256, info: "age-encryption.org/p256tag")
+            // HPKE.context(kem: .dhkemP256, info: "age-encryption.org/<stanza type>")
             let suite = hpkeSuiteID(kem: 0x0010)
             let pskIDHash = hpkeLabeledExtract(suite, salt: nil, label: "psk_id_hash", ikm: Data())
             let infoHash = hpkeLabeledExtract(
-                suite, salt: nil, label: "info_hash", ikm: Data("age-encryption.org/p256tag".utf8))
+                suite, salt: nil, label: "info_hash", ikm: kind == ageKindTagV2 ? ageTagV2Info : ageTagInfo)
             let ksContext = Data([0x00]) + pskIDHash + infoHash
             let secret = hpkeLabeledExtract(suite, salt: symmetricData(sharedSecret), label: "secret", ikm: Data())
             wrapKey = hpkeLabeledExpand(suite, prk: secret, label: "key", info: ksContext, length: 32)

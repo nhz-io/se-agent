@@ -1,7 +1,7 @@
 //! The drop-in age-plugin-se against the real one (Homebrew `age-plugin-se` and `age`), with a
 //! throwaway Secure Enclave key made by the real plugin with `--access-control none` (no prompts):
-//! files encrypted by the real tools (piv-p256 stanzas from age-plugin-se for age1se1, p256tag from
-//! age for age1tag1, plus an X25519 recipient) decrypt through a test agent, one approval then
+//! files encrypted by the real tools (piv-p256 stanzas from age-plugin-se for age1se1, p256tag or
+//! p256tagv2 from age for age1tag1, plus an X25519 recipient) decrypt through a test agent, one approval then
 //! reused; with the agent stopped the fallback to the real plugin decrypts them; a caller that is
 //! not sops / age is refused by the agent and still served by the real plugin.
 //! Skipped (passes with a note) where the tools or a Secure Enclave are missing.
@@ -154,18 +154,23 @@ fn drop_in_plugin_against_real_plugin() {
     let (se_r, tag_r) = (recipient("se"), recipient("tag"));
     assert!(se_r.starts_with("age1se1") && tag_r.starts_with("age1tag1"));
     let x25519 = home.join("x25519.txt");
-    run(Command::new(AGE_KEYGEN).arg("-o").arg(&x25519));
+    // Classic: age refuses to mix post-quantum recipients (age-keygen's default since 1.4.0) with P-256 ones.
+    run(Command::new(AGE_KEYGEN)
+        .args(["-pq=false", "-o"])
+        .arg(&x25519));
     let x_r = run(Command::new(AGE_KEYGEN).arg("-y").arg(&x25519))
         .trim()
         .to_string();
 
     // Files from the real tools: age1se1 goes through the drop-in to the real plugin
-    // (recipient-v1 is passed straight on), age1tag1 is native in age 1.3.
+    // (recipient-v1 is passed straight on), age1tag1 is native in age 1.3+.
+    // SE_AGENT_TEST_AGE: encrypt with another age, e.g. 1.3.1 for the older p256tag stanza.
+    let encrypt_with = std::env::var("SE_AGENT_TEST_AGE").unwrap_or(AGE.into());
     let mut files = Vec::new();
     for (i, r) in [&se_r, &tag_r, &se_r].into_iter().enumerate() {
         let plain = format!("secret {i} {}\n", "x".repeat(i * 100)).into_bytes();
         let f = home.join(format!("f{i}.age"));
-        let mut c = Command::new(AGE)
+        let mut c = Command::new(&encrypt_with)
             .env("HOME", &home)
             .env("PATH", path_env(&bin))
             .args(["-e", "-r", r, "-r", &x_r, "-o"])
@@ -181,7 +186,12 @@ fn drop_in_plugin_against_real_plugin() {
         .iter()
         .map(|(f, _)| header_stanzas(f)[0].0[0].clone())
         .collect();
-    assert_eq!(kinds, ["piv-p256", "p256tag", "piv-p256"]);
+    // age 1.4.0 and later write p256tagv2, age 1.3 p256tag.
+    assert!(
+        kinds[1] == "p256tagv2" || kinds[1] == "p256tag",
+        "{kinds:?}"
+    );
+    assert_eq!([&kinds[0], &kinds[2]], ["piv-p256", "piv-p256"]);
 
     // Agent with a window for `age`.
     let cfg = home.join(".config/se-agent");
